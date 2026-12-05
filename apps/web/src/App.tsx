@@ -6,6 +6,7 @@ import {
   type WorkflowStage,
 } from '@statesync/shared';
 import { useDashboardStore } from './store/useDashboardStore.js';
+import { syncClient } from './lib/syncClient.js';
 import { computeSelectionCalc } from './lib/datasets.js';
 import { WorkflowStepper } from './components/WorkflowStepper.js';
 import { DashboardCanvas } from './components/DashboardCanvas.js';
@@ -18,8 +19,16 @@ export function App() {
   const scrollTimer = useRef<number | null>(null);
 
   useEffect(() => {
-    void store.init();
+    void store.init().then(() => {
+      syncClient.start();
+    });
   }, []);
+
+  useEffect(() => {
+    if (store.initialized && store.outboxCount > 0) {
+      syncClient.scheduleFlush();
+    }
+  }, [store.initialized, store.outboxCount]);
 
   useEffect(() => {
     const onOnline = () => {
