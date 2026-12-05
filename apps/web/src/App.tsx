@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  createInitialState,
+  replayEvents,
   type HLC,
   type WidgetConfig,
   type WidgetType,
   type WorkflowStage,
 } from '@statesync/shared';
+import { Laptop, ShieldAlert } from 'lucide-react';
 import { useDashboardStore } from './store/useDashboardStore.js';
 import { syncClient } from './lib/syncClient.js';
 import { computeSelectionCalc } from './lib/datasets.js';
@@ -12,10 +15,27 @@ import { WorkflowStepper } from './components/WorkflowStepper.js';
 import { DashboardCanvas } from './components/DashboardCanvas.js';
 import { ConfigPanel } from './components/ConfigPanel.js';
 import { StatusBar } from './components/StatusBar.js';
+import { DevToolbar } from './components/DevToolbar.js';
+import { ResumeCard } from './components/ResumeCard.js';
+import { ConflictPanel } from './components/ConflictPanel.js';
+import { PublishPanel } from './components/PublishPanel.js';
+import { DevicesPanel } from './components/DevicesPanel.js';
+import { DemoPage } from './pages/DemoPage.js';
+import { DebugPage } from './pages/DebugPage.js';
 
 export function App() {
+  const path = typeof window !== 'undefined' ? window.location.pathname : '/';
+  if (path === '/demo') return <DemoPage />;
+  if (path === '/debug') return <DebugPage />;
+
+  return <MainWorkspace />;
+}
+
+function MainWorkspace() {
   const store = useDashboardStore();
   const [mobileConfigOpen, setMobileConfigOpen] = useState(false);
+  const [devicesOpen, setDevicesOpen] = useState(false);
+  const [resumeDismissed, setResumeDismissed] = useState(false);
   const scrollTimer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -32,7 +52,7 @@ export function App() {
 
   useEffect(() => {
     const onOnline = () => {
-      if (!store.simulatedOffline) store.setSyncStatus('reconnecting');
+      if (!store.simulatedOffline) syncClient.connect();
     };
     const onOffline = () => store.setSyncStatus('offline-local');
     window.addEventListener('online', onOnline);
@@ -43,11 +63,27 @@ export function App() {
     };
   }, [store.simulatedOffline]);
 
-  const { state } = store;
-  const isReadOnly = state.role === 'viewer';
-  const selectedWidget = state.ui.selectedWidgetId
-    ? state.widgets[state.ui.selectedWidgetId] ?? null
+  const activeState = useMemo(() => {
+    if (store.timeTravelIndex !== null && store.events.length > 0) {
+      return replayEvents(
+        createInitialState(),
+        store.events.slice(0, store.timeTravelIndex + 1)
+      );
+    }
+    return store.state;
+  }, [store.state, store.timeTravelIndex, store.events]);
+
+  const isTimeTraveling = store.timeTravelIndex !== null;
+  const isReadOnly = activeState.role === 'viewer' || isTimeTraveling;
+  const selectedWidget = activeState.ui.selectedWidgetId
+    ? activeState.widgets[activeState.ui.selectedWidgetId] ?? null
     : null;
+
+  const showResumeCard =
+    !resumeDismissed &&
+    store.events.length > 0 &&
+    activeState.lastActiveDeviceId !== null &&
+    activeState.lastActiveDeviceId !== store.deviceId;
 
   const handleAddWidget = (type: WidgetType) => {
     const id = `w-${Date.now().toString(36).slice(-4)}`;
@@ -65,9 +101,10 @@ export function App() {
   };
 
   const handleSelectWidget = (id: string | null) => {
+    if (isTimeTraveling) return;
     void store.dispatch('SELECTION_CHANGE', { selectedWidgetId: id });
-    if (id && state.widgets[id]) {
-      const calc = computeSelectionCalc([state.widgets[id]]);
+    if (id && activeState.widgets[id]) {
+      const calc = computeSelectionCalc([activeState.widgets[id]]);
       void store.dispatch('CALC_UPDATE', { calc });
       setMobileConfigOpen(true);
     } else {
@@ -76,6 +113,7 @@ export function App() {
   };
 
   const handleStageChange = (stage: WorkflowStage) => {
+    if (isTimeTraveling) return;
     void store.dispatch('STAGE_CHANGE', { stage });
   };
 
@@ -102,6 +140,7 @@ export function App() {
   };
 
   const handleScrollChange = (scrollY: number) => {
+    if (isTimeTraveling) return;
     if (scrollTimer.current) window.clearTimeout(scrollTimer.current);
     scrollTimer.current = window.setTimeout(() => {
       void store.dispatch('UI_POSITION_UPDATE', { scrollY });
@@ -126,41 +165,71 @@ export function App() {
             StateSync <span className="text-indigo-400 font-normal">Dashboard</span>
           </span>
         </div>
-        <div className="flex items-center gap-2 text-xs text-slate-400">
-          {isReadOnly && (
-            <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">
-              Read-Only Mode
+
+        <div className="flex items-center gap-2 text-xs">
+          {activeState.role === 'viewer' && (
+            <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 flex items-center gap-1">
+              <ShieldAlert className="w-3 h-3" /> Read-Only (Viewer)
             </span>
           )}
+          {isTimeTraveling && (
+            <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+              Time Travel Preview (#{(store.timeTravelIndex ?? 0) + 1})
+            </span>
+          )}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setDevicesOpen((v) => !v)}
+              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center gap-1.5"
+            >
+              <Laptop className="w-3.5 h-3.5 text-indigo-400" />
+              <span>Devices ({store.devices.length})</span>
+            </button>
+            {devicesOpen && (
+              <div className="absolute right-0 mt-1 w-72 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl z-50">
+                <DevicesPanel devices={store.devices} currentDeviceId={store.deviceId} />
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
+      {/* Dev Toolbar */}
+      <DevToolbar />
+
       {/* Workflow Stepper */}
       <WorkflowStepper
-        currentStage={state.stage}
+        currentStage={activeState.stage}
         onSelectStage={handleStageChange}
         disabled={isReadOnly}
       />
 
       {/* Main Content */}
       <div className="flex-1 flex min-h-0 relative">
-        <DashboardCanvas
-          state={state}
-          readOnly={isReadOnly}
-          onAddWidget={handleAddWidget}
-          onSelectWidget={handleSelectWidget}
-          onDeleteWidget={(id) => void store.dispatch('WIDGET_DELETE', { id })}
-          onMoveWidget={(id, x, y) => void store.dispatch('WIDGET_MOVE', { id, x, y })}
-          onResizeWidget={(id, w, h) => void store.dispatch('WIDGET_RESIZE', { id, w, h })}
-          onScrollChange={handleScrollChange}
-        />
+        {activeState.stage === 'publish' ? (
+          <div className="flex-1 overflow-y-auto bg-slate-950">
+            <PublishPanel publish={activeState.publish} readOnly={isReadOnly} />
+          </div>
+        ) : (
+          <DashboardCanvas
+            state={activeState}
+            readOnly={isReadOnly}
+            onAddWidget={handleAddWidget}
+            onSelectWidget={handleSelectWidget}
+            onDeleteWidget={(id) => void store.dispatch('WIDGET_DELETE', { id })}
+            onMoveWidget={(id, x, y) => void store.dispatch('WIDGET_MOVE', { id, x, y })}
+            onResizeWidget={(id, w, h) => void store.dispatch('WIDGET_RESIZE', { id, w, h })}
+            onScrollChange={handleScrollChange}
+          />
+        )}
 
         {/* Desktop Right Config Panel */}
         <aside className="hidden lg:block w-80 shrink-0">
           <ConfigPanel
             widget={selectedWidget}
-            drafts={state.drafts}
-            allowedDataSources={state.allowedDataSources}
+            drafts={activeState.drafts}
+            allowedDataSources={activeState.allowedDataSources}
             readOnly={isReadOnly}
             onDraftChange={handleDraftChange}
             onApply={handleApplyConfig}
@@ -173,8 +242,8 @@ export function App() {
           <div className="fixed inset-y-0 right-0 w-80 z-40 lg:hidden shadow-2xl">
             <ConfigPanel
               widget={selectedWidget}
-              drafts={state.drafts}
-              allowedDataSources={state.allowedDataSources}
+              drafts={activeState.drafts}
+              allowedDataSources={activeState.allowedDataSources}
               readOnly={isReadOnly}
               onDraftChange={handleDraftChange}
               onApply={handleApplyConfig}
@@ -191,8 +260,36 @@ export function App() {
         deviceName={store.deviceName}
         outboxCount={store.outboxCount}
         lastSyncedAt={store.lastSyncedAt}
-        role={state.role}
-        eventCount={state.eventCount}
+        role={activeState.role}
+        eventCount={activeState.eventCount}
+      />
+
+      {/* Resume Card */}
+      {showResumeCard && (
+        <ResumeCard
+          state={activeState}
+          eventCount={store.events.length}
+          devices={store.devices}
+          onResume={() => {
+            setResumeDismissed(true);
+            store.addToast('Exact working state restored!', 'success');
+          }}
+          onStartFresh={() => {
+            setResumeDismissed(true);
+            void store.resetAll();
+          }}
+        />
+      )}
+
+      {/* Conflict Panel */}
+      <ConflictPanel
+        conflicts={activeState.conflicts}
+        devices={store.devices}
+        currentDeviceId={store.deviceId}
+        onResolve={(conflictId, resolvedValue) => {
+          void store.dispatch('CONFLICT_RESOLVED', { conflictId, resolvedValue });
+          store.addToast('Conflict resolved & synced', 'success');
+        }}
       />
 
       {/* Toasts */}
